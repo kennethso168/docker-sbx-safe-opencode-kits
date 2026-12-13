@@ -1,0 +1,178 @@
+# syntax=docker/sandbox-kit:3
+# yaml-language-server: $schema=https://raw.githubusercontent.com/docker/sandbox-kit-spec/main/schema/kit.schema.json
+
+schemaVersion: "3"
+displayName: GitHub — bot fork/PR workflow
+description: >-
+  Default-deny egress for a bot account that proposes changes to a user
+  account's repositories through forks and pull requests: the bot has full
+  access to its own repositories; on the user's repositories the bot may
+  read, write and comment on issues and create, read, comment on and modify
+  pull requests, but may never merge one or push code directly; every other
+  account is read-only. The GraphQL API is denied outright: it names the
+  user and repository in the POST payload, which no path bound can filter.
+  Also comes with agent context describing the fork → PR workflow and its
+  REST fallbacks under these restrictions.
+kind: mixin
+provides: ["gh-bot-user-public-account@1.0.0"]
+
+args:
+  botAccount:
+    required: true
+    # GitHub logins: alphanumeric start/end, single hyphens inside, ≤39
+    # chars. Deliberately excludes "/", ":", and "*", so the value cannot
+    # escape its path prefix or turn a bounded entry into a wildcard.
+    pattern: '^[A-Za-z0-9](?:[A-Za-z0-9]|-[A-Za-z0-9]){0,38}$'
+    description: GitHub account running the sandbox; full access to its repositories
+  userAccount:
+    required: true
+    # Same login pattern as botAccount. If the two args name the same
+    # account the tiers collapse and that account simply gets full access;
+    # the pattern cannot express "not equal", so the kit documents it.
+    pattern: '^[A-Za-z0-9](?:[A-Za-z0-9]|-[A-Za-z0-9]){0,38}$'
+    description: GitHub account whose repositories receive issues and pull requests
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@2
+    config:
+      runtime:
+        allow:
+          # ---- github.com: git over HTTPS (smart protocol) ----
+          # Read-only tier: fetch/clone any repository. The smart-HTTP
+          # read is the info/refs GET plus a POST to git-upload-pack;
+          # the push endpoint (git-receive-pack) is admitted nowhere
+          # below except the bot's own namespace. Bounding github.com
+          # also refuses SSH to it — a host granted only by bounded
+          # entries takes no non-HTTP traffic.
+          - hosts: [github.com]
+            methods: [GET, HEAD]
+            paths: [/**]
+          - hosts: [github.com]
+            methods: [POST]
+            paths: [/**/git-upload-pack]
+          # Bot tier: full git access to the bot's own repos, including
+          # pushes (git-receive-pack lives under this prefix). This is
+          # the only push-capable grant in the kit.
+          - hosts: [github.com]
+            methods: [GET, HEAD, POST]
+            paths:
+              - /${{ kit.args.botAccount }}/**
+          # ---- api.github.com: REST ----
+          # Read-only baseline for every account: the user's upstream
+          # repo metadata, commits, branches, PR state, plus the /user,
+          # /users and /rate_limit endpoints CLI/git tooling needs.
+          # GET/HEAD cannot widen any write below; writes come only
+          # from the scoped entries that follow.
+          - hosts: [api.github.com]
+            methods: [GET, HEAD]
+            paths: [/**]
+          # Bot tier: full REST access to the bot's own repositories,
+          # the sandbox's working area. ANY includes DELETE; the bot
+          # manages its repos without network-side restriction.
+          - hosts: [api.github.com]
+            methods: [ANY]
+            paths:
+              - /repos/${{ kit.args.botAccount }}/**
+          # User tier — issues: create, edit, label, lock, and all
+          # issue comments (POST/PATCH/PUT; DELETE is deliberately
+          # absent, nothing under this prefix may be destroyed).
+          # This prefix also carries pull request conversation
+          # comments (issues/N/comments), so it doubles as "comment
+          # on pull requests".
+          - hosts: [api.github.com]
+            methods: [POST, PATCH, PUT]
+            paths:
+              - /repos/${{ kit.args.userAccount }}/**/issues
+              - /repos/${{ kit.args.userAccount }}/**/issues/**
+          # User tier — open a pull request: exact path only, so this
+          # admits POST /repos/<user>/<repo>/pulls and nothing deeper.
+          # Covers both a new PR (head=<bot>:<branch> from the fork)
+          # and converting an issue with the issue field. Also creates
+          # the bot's fork of the user's repo when it doesn't exist
+          # yet: POST /repos/<user>/<repo>/forks forks into the
+          # authenticated user, i.e. the bot.
+          - hosts: [api.github.com]
+            methods: [POST]
+            paths:
+              - /repos/${{ kit.args.userAccount }}/**/pulls
+              - /repos/${{ kit.args.userAccount }}/**/forks
+          # User tier — modify pull requests: PATCH title/body/base,
+          # POST reviews, review comments, reviewer requests, and
+          # review-thread replies/resolve. Merging is a PUT and is
+          # excluded here and denied below.
+          - hosts: [api.github.com]
+            methods: [POST, PATCH]
+            paths:
+              - /repos/${{ kit.args.userAccount }}/**/pulls/**
+          # User tier — sync the PR head branch with the base branch.
+          # The one PUT the bot may make under the user's namespace;
+          # it updates the bot's own PR head, it does not touch the
+          # user's base branch.
+          - hosts: [api.github.com]
+            methods: [PUT]
+            paths:
+              - /repos/${{ kit.args.userAccount }}/**/pulls/**/update-branch
+          # Raw file contents, read-only for every account.
+          - hosts: [raw.githubusercontent.com]
+            methods: [GET, HEAD]
+            paths: [/**]
+        deny:
+          # GraphQL selects user/repo inside the request body, not the
+          # path, so it cannot be scoped — refuse it. Deny wins over
+          # any allow, including another Kit granting api.github.com
+          # bare. The agent context carries the REST fallbacks for the
+          # gh commands that reach for GraphQL.
+          - hosts: [api.github.com]
+            methods: [ANY]
+            paths: [/graphql]
+          # Hard guarantees, robust to composition with wider Kits:
+          # the bot never merges into the user's repositories — the
+          # user reviews and merges the PR — and never pushes code
+          # over the user's branches; changes arrive only through a
+          # pull request.
+          - hosts: [api.github.com]
+            methods: [ANY]
+            paths:
+              - /repos/${{ kit.args.userAccount }}/**/pulls/**/merge
+          - hosts: [github.com]
+            methods: [POST]
+            paths:
+              - /${{ kit.args.userAccount }}/**/git-receive-pack
+
+  - type: com.docker.sandbox/credential@1
+    optional: true
+    description: GitHub access for the bot account's repositories
+    config:
+      service: github
+      phase: runtime
+      apiKey:
+        name: GITHUB_TOKEN
+        proxyManaged: true
+        # Only the three hosts the policy above allows. The secret MUST
+        # be the bot account's token: every write above is authorized
+        # GitHub-side as the bot, and the user account keeps its own
+        # credentials out of the sandbox. A fine-grained PAT on the bot
+        # account is the recommended pairing: the network bounds shape
+        # the egress, the PAT decides what that token can actually read,
+        # including which private repositories the read-only tier can
+        # reach. The Copilot API hosts from the OpenCode kit are
+        # model-inference endpoints, not repo access, and carry no
+        # inject rule here because this kit's default-deny policy
+        # refuses them. Every inject domain MUST appear in the runtime
+        # allow list — the bounded entries name these three hosts
+        # literally, so the cross-entry invariant holds, and injection
+        # rides only the requests the bounds already admit.
+        inject:
+          - domain: github.com
+            header: Authorization
+            format: Bearer %s
+          - domain: api.github.com
+            header: Authorization
+            format: Bearer %s
+          - domain: raw.githubusercontent.com
+            header: Authorization
+            format: Bearer %s
+
+  - type: com.docker.sandbox/agent-context@1
+    config:
+      contentFile: ./github-bot-context.md
