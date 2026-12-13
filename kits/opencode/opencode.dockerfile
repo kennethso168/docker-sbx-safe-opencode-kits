@@ -13,5 +13,4 @@ COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 
 WORKDIR /home/agent
-ENTRYPOINT ["bash"]
-CMD ["-l"]
+ENTRYPOINT ["opencode"]
