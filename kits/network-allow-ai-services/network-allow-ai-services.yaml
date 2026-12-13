@@ -11,6 +11,7 @@ description: >-
   with any kit; the resources are carried verbatim so the grant matches
   the balanced policy entry exactly.
 kind: mixin
+version: "1.0.0"
 provides:
   - network-allow-ai-services@1.0.0
 

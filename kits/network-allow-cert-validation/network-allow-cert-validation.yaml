@@ -13,6 +13,7 @@ description: >-
   default-cert-validation rule of the sbx balanced policy,
   carried verbatim.
 kind: mixin
+version: "1.0.0"
 provides:
   - network-allow-cert-validation@1.0.0
 

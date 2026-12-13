@@ -13,6 +13,7 @@ description: >-
   of the default-cloud-infrastructure rule of the sbx balanced
   policy, carried verbatim.
 kind: mixin
+version: "1.0.0"
 provides:
   - network-allow-cloud-infrastructure@1.0.0
 

@@ -12,6 +12,7 @@ description: >-
   default-code-and-containers rule of the sbx balanced policy,
   carried verbatim.
 kind: mixin
+version: "1.0.0"
 provides:
   - network-allow-code-and-containers@1.0.0
 

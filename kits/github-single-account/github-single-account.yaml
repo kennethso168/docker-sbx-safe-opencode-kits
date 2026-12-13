@@ -10,6 +10,7 @@ description: >-
   the POST payload, which no path bound can filter. Also comes with agent
   context that describe GitHub development workflows under such restrictions
 kind: mixin
+version: "1.0.0"
 provides: ["github-account-only@1.0.0"]
 
 args:

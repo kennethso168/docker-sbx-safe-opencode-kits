@@ -1,18 +1,28 @@
 name: publish-kit
 
 # Builds the Docker Sandboxes kits under kits/ and publishes each to
-# ghcr.io/<owner>/<kit>:latest, then validates it with kit-tck.
+# ghcr.io/<owner>/<kit>.
 #
-#   kit                          image
-#   kits/sbx-podman              ghcr.io/<owner>/sbx-podman
-#   kits/podman-desktop          ghcr.io/<owner>/sbx-podman-desktop
+# Only the kits whose sources changed are built. A change to this
+# workflow itself rebuilds every kit; anything outside kits/** and this
+# file does not trigger the workflow at all.
 #
-#   pull request                nothing pushed: built to a local OCI layout, checked with kit-tck
-#   push to main / manual run   published as :latest only (no version or sha tags)
+# Images are versioned:
+#   - the OpenCode kit follows the OpenCode version it contains, as
+#     <opencode-version>-r<revision> (2.5.1-r0, then 2.5.1-r1 for a kit
+#     change with the same OpenCode version). CI assigns the revision as
+#     the next free number on ghcr and injects it into the published
+#     descriptor through the kit's KIT_REVISION build arg.
+#   - every other kit publishes the plain semver stated in its
+#     descriptor's version field; a PR that changes such a kit must bump
+#     it, and publishing over an existing version tag fails.
+#
+#   pull request                nothing pushed: changed kits built to a local OCI layout, checked with kit-tck
+#   push to main / manual run   changed kits published as :<version> and :latest
 #   manual run elsewhere        build only
 #
 # Run the published kits with:
-#   sbx run ghcr.io/<owner>/sbx-podman:latest --kit ghcr.io/<owner>/sbx-podman-desktop:latest --display .
+#   sbx run ghcr.io/<owner>/<kit>:latest
 
 on:
   pull_request:
@@ -38,55 +48,189 @@ env:
   REGISTRY: ghcr.io
 
 jobs:
-  list-kits:
+  changes:
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.find-dirs.outputs.matrix }}
+      matrix: ${{ steps.select.outputs.matrix }}
+      count: ${{ steps.select.outputs.count }}
     steps:
       - uses: actions/checkout@v7
-      - name: Find kits in kits subdirectory
-        id: find-dirs
+        with:
+          fetch-depth: 0
+
+      - name: Select the kits to build
+        id: select
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
-          m=$(find ./kits -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | jq -R -s -c 'split("\n")[:-1] | map({name: ., descriptor: "kits/" + . + "/" + . + ".yaml", context: "kits/" + .}) | {include: .}')
-          echo "matrix=$m" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          workflow=.github/workflows/publish-kit.yaml
+
+          all_kits() { find ./kits -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort; }
+
+          build_all=false
+          case "$EVENT" in
+            workflow_dispatch) build_all=true ;;
+            pull_request) range=("$PR_BASE" "$HEAD_SHA") ;;
+            push)
+              if git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+                range=("$PUSH_BEFORE" "$HEAD_SHA")
+              else
+                # Force push or new branch: no usable base, rebuild all.
+                build_all=true
+              fi ;;
+            *) build_all=true ;;
+          esac
+
+          if [ "$build_all" = true ]; then
+            changed=$(all_kits)
+          else
+            files=$(git diff --name-only "${range[@]}")
+            if printf '%s\n' "$files" | grep -qxF "$workflow"; then
+              # The shared pipeline changed: rebuild every kit.
+              changed=$(all_kits)
+            else
+              changed=$(printf '%s\n' "$files" | sed -n 's|^kits/\([^/]*\)/.*|\1|p' | sort -u)
+            fi
+          fi
+
+          # Only kits that still exist: a PR deleting a kit must not build it.
+          changed=$(comm -12 <(printf '%s\n' "$changed") <(all_kits))
+
+          matrix=$(printf '%s\n' "$changed" | jq -R -s -c \
+            '{include: (split("\n")[:-1] | map(select(. != "")) | map({name: ., descriptor: "kits/" + . + "/" + . + ".yaml", context: "kits/" + .}))}')
+          {
+            echo "matrix=$matrix"
+            echo "count=$(printf '%s' "$matrix" | jq '.include | length')"
+          } >> "$GITHUB_OUTPUT"
 
   build:
     name: build (${{ matrix.name }})
     runs-on: ubuntu-latest
-    needs: list-kits
+    needs: changes
+    if: needs.changes.outputs.count != '0'
     permissions:
       contents: read
       packages: write # push to ghcr.io/<owner>/<name>
     strategy:
       fail-fast: false
-      matrix: ${{ fromJson(needs.list-kits.outputs.matrix) }}
+      matrix: ${{ fromJson(needs.changes.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
-      # Only main publishes, and only :latest. Anywhere else (pull requests,
-      # manual runs on other refs) the kit is built to a local OCI layout.
-      - name: Resolve image and tag
+      # Every kit declares its version in the descriptor's version field.
+      # The OpenCode kit's field is "<opencode-version>-" plus the
+      # KIT_REVISION build arg, so CI only assigns the revision; the other
+      # kits publish exactly the semver the author wrote, and CI refuses to
+      # overwrite a version that is already on ghcr.
+      - name: Resolve version, image and tags
         id: meta
         env:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           NAME: ${{ matrix.name }}
+          DESCRIPTOR: ${{ matrix.descriptor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
 
-          image="${REGISTRY}/${GITHUB_REPOSITORY_OWNER,,}/${NAME}"
+          repo_path="${GITHUB_REPOSITORY_OWNER,,}/${NAME}"
+          image="${REGISTRY}/${repo_path}"
+
+          version=$(sed -n '/^version:/{s/^version:[[:space:]]*"//; s/"[[:space:]]*$//; p; q}' "$DESCRIPTOR")
+          if [ -z "$version" ]; then
+            echo "::error file=${DESCRIPTOR}::missing version: field; every kit publishes a versioned image"
+            exit 1
+          fi
+
+          # Version of the first provides entry, if any: it must agree with
+          # the version field (for the OpenCode kit, with the base part).
+          provides_ver=$(sed -n '/^provides:/,/^[[:alpha:]]/p' "$DESCRIPTOR" \
+            | grep -oE '@[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?' | head -n1 | cut -d@ -f2 || true)
+
           publish=false
-          tag="${image}:ci-build"
           if [ "$EVENT" != "pull_request" ] && [ "$REF" = "refs/heads/main" ]; then
             publish=true
-            tag="${image}:latest"
+          fi
+
+          # List the tags already published for this image. The anonymous
+          # pull token covers public images; the CI token also covers
+          # private ones. A failed read (a package with no publish yet
+          # 404s) is treated as an empty list by the callers below.
+          list_tags() {
+            local token
+            token=$(curl -fsS -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+              "https://ghcr.io/token?scope=repository:${repo_path}:pull" | jq -r '.token // empty' 2>/dev/null) \
+              || token=$(curl -fsS "https://ghcr.io/token?scope=repository:${repo_path}:pull" | jq -r '.token // empty')
+            curl -fsS -H "Authorization: Bearer ${token}" \
+              "https://ghcr.io/v2/${repo_path}/tags/list" | jq -r '.tags // [] | .[]'
+          }
+
+          tag_list=""
+          if [ "$publish" = true ]; then
+            if ! tag_list=$(list_tags); then
+              tag_list="" # unknown/empty package: nothing published yet
+            fi
+          fi
+
+          revision=""
+          if [ "$NAME" = opencode ]; then
+            # The kit version follows the bundled OpenCode version.
+            base=$(jq -r '.dependencies["@opencode/cli"]' kits/opencode/package.json)
+            if [ "${version%%-*}" != "$base" ]; then
+              echo "::error file=${DESCRIPTOR}::version '${version}' must lead with the OpenCode version '${base}' from package.json"
+              exit 1
+            fi
+            if [ -n "$provides_ver" ] && [ "${provides_ver%%-*}" != "$base" ]; then
+              echo "::error file=${DESCRIPTOR}::provides version '${provides_ver}' does not match package.json '${base}'"
+              exit 1
+            fi
+            if [ "$publish" = true ]; then
+              # Next free revision for this OpenCode version.
+              max=-1
+              while IFS= read -r tag; do
+                rev_n=${tag#"$base"-r}
+                if [ "$rev_n" != "$tag" ] && [[ "$rev_n" =~ ^[0-9]+$ ]] && (( 10#$rev_n > max )); then
+                  max=$((10#$rev_n))
+                fi
+              done <<< "$tag_list"
+              revision="r$((max + 1))"
+            fi
+          else
+            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error file=${DESCRIPTOR}::version '${version}' is not a plain semver (MAJOR.MINOR.PATCH)"
+              exit 1
+            fi
+            if [ -n "$provides_ver" ] && [ "$provides_ver" != "$version" ]; then
+              echo "::error file=${DESCRIPTOR}::version field '${version}' and provides '${provides_ver}' must match"
+              exit 1
+            fi
+            if [ "$publish" = true ] && printf '%s\n' "$tag_list" | grep -qx "$version"; then
+              echo "::error file=${DESCRIPTOR}::image ${image}:${version} is already published; bump the version in this change"
+              exit 1
+            fi
+          fi
+
+          if [ "$publish" = true ]; then
+            # The version tag is the immutable identity; :latest always
+            # moves to the newest publish.
+            tags="${image}:${version},${image}:latest"
+            primary="${image}:${version}"
+          else
+            tags="${image}:ci-build"
+            primary="${image}:ci-build"
           fi
 
           {
             echo "publish=$publish"
-            echo "tag=$tag"
+            echo "tags=$tags"
+            echo "primary=$primary"
+            echo "revision=$revision"
           } >> "$GITHUB_OUTPUT"
 
       # arm64 is built under emulation: the kits are published for amd64 and arm64.
@@ -117,7 +261,8 @@ jobs:
           provenance: mode=min
           sbom: false
           push: ${{ steps.meta.outputs.publish == 'true' }}
-          tags: ${{ steps.meta.outputs.tag }}
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: ${{ steps.meta.outputs.revision != '' && format('KIT_REVISION={0}', steps.meta.outputs.revision) || '' }}
           outputs: ${{ steps.meta.outputs.publish != 'true' && format('type=oci,dest={0}/kit-layout,tar=false', runner.temp) || '' }}
 
       # kit-tck, the Sandbox Kit specification's conformance checker, from the
@@ -133,7 +278,7 @@ jobs:
       - name: Validate the kit with kit-tck
         env:
           PUBLISH: ${{ steps.meta.outputs.publish }}
-          PRIMARY: ${{ steps.meta.outputs.tag }}
+          PRIMARY: ${{ steps.meta.outputs.primary }}
         run: |
           if [ "$PUBLISH" = "true" ]; then
             kit-tck validate "$PRIMARY"

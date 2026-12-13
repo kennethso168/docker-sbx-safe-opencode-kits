@@ -12,6 +12,7 @@ description: >-
   default-package-managers rule of the sbx balanced policy,
   carried verbatim.
 kind: mixin
+version: "1.0.0"
 provides:
   - network-allow-package-managers@1.0.0
 

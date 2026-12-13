@@ -14,6 +14,7 @@ description: >-
   Also comes with agent context describing the fork → PR workflow and its
   REST fallbacks under these restrictions.
 kind: mixin
+version: "1.0.0"
 provides: ["gh-bot-user-public-account@1.0.0"]
 
 args:

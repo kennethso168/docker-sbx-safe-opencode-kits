@@ -8,7 +8,10 @@ description: >-
   and one create-arg-granted model endpoint.
 licenses: [Apache-2.0]
 kind: workload
-version: "1.2.0"
+# The kit version follows the OpenCode version it contains; CI assigns the
+# -r<revision> part at publish (KIT_REVISION), bumping it for every kit change
+# that keeps the same OpenCode version.
+version: "2.5.1-${{ kit.args.revision }}"
 provides:
   - opencode@2.5.1
 providesFrom:
@@ -45,6 +48,14 @@ providesFrom:
 # published artifact only bounds the value's shape and the effective
 # policy is what the permission gate judges.
 args:
+  revision:
+    # The published revision within one OpenCode version: CI assigns
+    # r<N+1> for every publish that changes the kit without changing
+    # OpenCode; local builds default to r0.
+    default: "r0"
+    pattern: '^r[0-9]+$'
+    buildArg: KIT_REVISION
+    description: Kit revision published alongside the bundled OpenCode version (assigned by CI)
   allowedModelEndpoint:
     # Defaults to localhost, which is a no-op: sandbox-local traffic is
     # always allowed, so unless the caller names a real model endpoint
