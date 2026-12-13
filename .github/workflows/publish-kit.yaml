@@ -47,7 +47,7 @@ jobs:
       - name: Find kits in kits subdirectory
         id: find-dirs
         run: |
-          m=$(find ./kits -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | jq -R -s -c 'split("\n")[:-1] | map({name: ., descriptor: "kits/sbx-podman/" + ., context: "kits/" + .}) | {include: .}')
+          m=$(find ./kits -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | jq -R -s -c 'split("\n")[:-1] | map({name: ., descriptor: "kits/" + . + "/" + . + ".yaml", context: "kits/" + .}) | {include: .}')
           echo "matrix=$m" >> "$GITHUB_OUTPUT"
 
   build:
