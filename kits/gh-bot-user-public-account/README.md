@@ -40,9 +40,9 @@ sbx run <agent> . \
 
 ## Nuances
 
-- **The token is the bot's, and it authorizes everything.** The network policy shapes *which
-  requests* leave the sandbox; GitHub still decides what the injected token may do. Use a
-  **fine-grained PAT on the bot account** (contents read-write and issues/pull-requests
+- **The token is the bot's, and it authorizes everything.** The network policy determines *which
+  requests* leave the sandbox; GitHub still decides what the injected token may do. It is suggested
+  to use a **fine-grained PAT on the bot account** (contents read-write and issues/pull-requests
   read-write where needed, nothing more): the read-only tier reads *with the bot's token*, so
   any private repository the bot is a collaborator on is readable in the sandbox even though it
   belongs to someone else. The user account contributes no credentials.
@@ -76,8 +76,8 @@ sbx run <agent> . \
 - **Deep pagination may stall.** `--paginate` next-page links can use
   `/repositories/<id>/...`, which this policy does not route. Prefer `per_page=100` and narrow
   filters.
-- **Still blocked, as in `github-single-account`:** `objects.githubusercontent.com` (release
-  assets), `gist.githubusercontent.com`, `codeload.github.com`, and SSH to `github.com:22`.
+- **Still not explicitly allowed, as in `github-single-account`:** `objects.githubusercontent.com`
+  (release assets), `gist.githubusercontent.com`, `codeload.github.com`, and SSH to `github.com:22`.
   Package-manager and AI-service egress come from the separate `network-allow-*` kits.
 - **`botAccount` == `userAccount` degenerates gracefully.** The pattern args cannot express
   "not equal"; if the two are the same login, the tiers collapse and that account simply has
