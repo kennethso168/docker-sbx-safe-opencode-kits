@@ -1,0 +1,136 @@
+name: publish-kit
+
+# Builds the Docker Sandboxes kits under kits/ and publishes each to
+# ghcr.io/<owner>/<kit>:latest, then validates it with kit-tck.
+#
+#   kit                          image
+#   kits/sbx-podman              ghcr.io/<owner>/sbx-podman
+#   kits/podman-desktop          ghcr.io/<owner>/sbx-podman-desktop
+#
+#   pull request                nothing pushed: built to a local OCI layout, checked with kit-tck
+#   push to main / manual run   published as :latest only (no version or sha tags)
+#   manual run elsewhere        build only
+#
+# Run the published kits with:
+#   sbx run ghcr.io/<owner>/sbx-podman:latest --kit ghcr.io/<owner>/sbx-podman-desktop:latest --display .
+
+on:
+  pull_request:
+    paths:
+      - "kits/**"
+      - ".github/workflows/publish-kit.yaml"
+  push:
+    branches:
+      - main
+    paths:
+      - "kits/**"
+      - ".github/workflows/publish-kit.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-kit-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  build:
+    name: build (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # push to ghcr.io/<owner>/<name>
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: sbx-podman
+            descriptor: kits/sbx-podman/sbx-podman.yaml
+            context: kits/sbx-podman
+          - name: sbx-podman-desktop
+            descriptor: kits/podman-desktop/podman-desktop.yaml
+            context: kits/podman-desktop
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Only main publishes, and only :latest. Anywhere else (pull requests,
+      # manual runs on other refs) the kit is built to a local OCI layout.
+      - name: Resolve image and tag
+        id: meta
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          NAME: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+
+          image="${REGISTRY}/${GITHUB_REPOSITORY_OWNER,,}/${NAME}"
+          publish=false
+          tag="${image}:ci-build"
+          if [ "$EVENT" != "pull_request" ] && [ "$REF" = "refs/heads/main" ]; then
+            publish=true
+            tag="${image}:latest"
+          fi
+
+          {
+            echo "publish=$publish"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+
+      # arm64 is built under emulation: the kits are published for amd64 and arm64.
+      - uses: docker/setup-qemu-action@v4
+        with:
+          platforms: arm64
+
+      # The docker-container driver keeps the manifest annotations that carry
+      # the kit descriptor.
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Log in to ghcr.io
+        if: steps.meta.outputs.publish == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The `# syntax=docker/sandbox-kit:3` line of the descriptor makes BuildKit
+      # run the Kit frontend, which validates the descriptor and attaches it.
+      - name: Build${{ steps.meta.outputs.publish == 'true' && ' and push' || '' }}
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.descriptor }}
+          platforms: linux/amd64,linux/arm64
+          provenance: mode=min
+          sbom: false
+          push: ${{ steps.meta.outputs.publish == 'true' }}
+          tags: ${{ steps.meta.outputs.tag }}
+          outputs: ${{ steps.meta.outputs.publish != 'true' && format('type=oci,dest={0}/kit-layout,tar=false', runner.temp) || '' }}
+
+      # kit-tck, the Sandbox Kit specification's conformance checker, from the
+      # specification's own setup action: an exact release, verified against its
+      # checksums.txt and the pinned SHA256 of the linux_amd64 archive. Keep the
+      # action's ref and `version` on the same release.
+      - name: Install kit-tck
+        uses: docker/sandbox-kit-spec/actions/setup-tck@v3.0.0-m.14
+        with:
+          version: 3.0.0-m.14
+          sha256: cc246acdf0343f83a4f80d54fadf889f13e193c4b907d0c6c5a84aec7a46ebd8
+
+      - name: Validate the kit with kit-tck
+        env:
+          PUBLISH: ${{ steps.meta.outputs.publish }}
+          PRIMARY: ${{ steps.meta.outputs.tag }}
+        run: |
+          if [ "$PUBLISH" = "true" ]; then
+            kit-tck validate "$PRIMARY"
+          else
+            kit-tck validate --layout "$RUNNER_TEMP/kit-layout" ci-build
+          fi
