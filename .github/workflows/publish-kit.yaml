@@ -65,47 +65,7 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          workflow=.github/workflows/publish-kit.yaml
-
-          all_kits() { find ./kits -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort; }
-
-          build_all=false
-          case "$EVENT" in
-            workflow_dispatch) build_all=true ;;
-            pull_request) range=("$PR_BASE" "$HEAD_SHA") ;;
-            push)
-              if git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
-                range=("$PUSH_BEFORE" "$HEAD_SHA")
-              else
-                # Force push or new branch: no usable base, rebuild all.
-                build_all=true
-              fi ;;
-            *) build_all=true ;;
-          esac
-
-          if [ "$build_all" = true ]; then
-            changed=$(all_kits)
-          else
-            files=$(git diff --name-only "${range[@]}")
-            if printf '%s\n' "$files" | grep -qxF "$workflow"; then
-              # The shared pipeline changed: rebuild every kit.
-              changed=$(all_kits)
-            else
-              changed=$(printf '%s\n' "$files" | sed -n 's|^kits/\([^/]*\)/.*|\1|p' | sort -u)
-            fi
-          fi
-
-          # Only kits that still exist: a PR deleting a kit must not build it.
-          changed=$(comm -12 <(printf '%s\n' "$changed") <(all_kits))
-
-          matrix=$(printf '%s\n' "$changed" | jq -R -s -c \
-            '{include: (split("\n")[:-1] | map(select(. != "")) | map({name: ., descriptor: "kits/" + . + "/" + . + ".yaml", context: "kits/" + .}))}')
-          {
-            echo "matrix=$matrix"
-            echo "count=$(printf '%s' "$matrix" | jq '.include | length')"
-          } >> "$GITHUB_OUTPUT"
+        run: .github/scripts/select-kits kits .github/workflows/publish-kit.yaml
 
   build:
     name: build (${{ matrix.name }})
@@ -134,104 +94,8 @@ jobs:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           NAME: ${{ matrix.name }}
-          DESCRIPTOR: ${{ matrix.descriptor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-
-          repo_path="${GITHUB_REPOSITORY_OWNER,,}/${NAME}"
-          image="${REGISTRY}/${repo_path}"
-
-          version=$(sed -n '/^version:/{s/^version:[[:space:]]*"//; s/"[[:space:]]*$//; p; q}' "$DESCRIPTOR")
-          if [ -z "$version" ]; then
-            echo "::error file=${DESCRIPTOR}::missing version: field; every kit publishes a versioned image"
-            exit 1
-          fi
-
-          # Version of the first provides entry, if any: it must agree with
-          # the version field (for the OpenCode kit, with the base part).
-          provides_ver=$(sed -n '/^provides:/,/^[[:alpha:]]/p' "$DESCRIPTOR" \
-            | grep -oE '@[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?' | head -n1 | cut -d@ -f2 || true)
-
-          publish=false
-          if [ "$EVENT" != "pull_request" ] && [ "$REF" = "refs/heads/main" ]; then
-            publish=true
-          fi
-
-          # List the tags already published for this image. The anonymous
-          # pull token covers public images; the CI token also covers
-          # private ones. A failed read (a package with no publish yet
-          # 404s) is treated as an empty list by the callers below.
-          list_tags() {
-            local token
-            token=$(curl -fsS -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-              "https://ghcr.io/token?scope=repository:${repo_path}:pull" | jq -r '.token // empty' 2>/dev/null) \
-              || token=$(curl -fsS "https://ghcr.io/token?scope=repository:${repo_path}:pull" | jq -r '.token // empty')
-            curl -fsS -H "Authorization: Bearer ${token}" \
-              "https://ghcr.io/v2/${repo_path}/tags/list" | jq -r '.tags // [] | .[]'
-          }
-
-          tag_list=""
-          if [ "$publish" = true ]; then
-            if ! tag_list=$(list_tags); then
-              tag_list="" # unknown/empty package: nothing published yet
-            fi
-          fi
-
-          revision=""
-          if [ "$NAME" = opencode ]; then
-            # The kit version follows the bundled OpenCode version.
-            base=$(jq -r '.dependencies["@opencode/cli"]' kits/opencode/package.json)
-            if [ "${version%%-*}" != "$base" ]; then
-              echo "::error file=${DESCRIPTOR}::version '${version}' must lead with the OpenCode version '${base}' from package.json"
-              exit 1
-            fi
-            if [ -n "$provides_ver" ] && [ "${provides_ver%%-*}" != "$base" ]; then
-              echo "::error file=${DESCRIPTOR}::provides version '${provides_ver}' does not match package.json '${base}'"
-              exit 1
-            fi
-            if [ "$publish" = true ]; then
-              # Next free revision for this OpenCode version.
-              max=-1
-              while IFS= read -r tag; do
-                rev_n=${tag#"$base"-r}
-                if [ "$rev_n" != "$tag" ] && [[ "$rev_n" =~ ^[0-9]+$ ]] && (( 10#$rev_n > max )); then
-                  max=$((10#$rev_n))
-                fi
-              done <<< "$tag_list"
-              revision="r$((max + 1))"
-            fi
-          else
-            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "::error file=${DESCRIPTOR}::version '${version}' is not a plain semver (MAJOR.MINOR.PATCH)"
-              exit 1
-            fi
-            if [ -n "$provides_ver" ] && [ "$provides_ver" != "$version" ]; then
-              echo "::error file=${DESCRIPTOR}::version field '${version}' and provides '${provides_ver}' must match"
-              exit 1
-            fi
-            if [ "$publish" = true ] && printf '%s\n' "$tag_list" | grep -qx "$version"; then
-              echo "::error file=${DESCRIPTOR}::image ${image}:${version} is already published; bump the version in this change"
-              exit 1
-            fi
-          fi
-
-          if [ "$publish" = true ]; then
-            # The version tag is the immutable identity; :latest always
-            # moves to the newest publish.
-            tags="${image}:${version},${image}:latest"
-            primary="${image}:${version}"
-          else
-            tags="${image}:ci-build"
-            primary="${image}:ci-build"
-          fi
-
-          {
-            echo "publish=$publish"
-            echo "tags=$tags"
-            echo "primary=$primary"
-            echo "revision=$revision"
-          } >> "$GITHUB_OUTPUT"
+        run: .github/scripts/resolve-meta kits "${{ matrix.descriptor }}"
 
       # arm64 is built under emulation: the kits are published for amd64 and arm64.
       - uses: docker/setup-qemu-action@v4
