@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Select the kits to build for one publish-kit run and write the build-job
+# matrix outputs (matrix, count) to $GITHUB_OUTPUT.
+#
+# Usage: select-kits <kits-dir> <workflow-path>   (run from the repo root)
+#
+# The <workflow-path> must be the path exactly as git reports it in
+# `git diff --name-only` (slash-separated, relative to the repo root).
+#
+# Environment inputs set by the workflow step:
+#   EVENT          github.event_name
+#   PR_BASE        github.event.pull_request.base.sha (pull_request)
+#   PUSH_BEFORE    github.event.before (push)
+#   HEAD_SHA       github.sha
+#   GITHUB_OUTPUT  (GitHub-provided) file to append outputs to
+#
+# Outputs appended to $GITHUB_OUTPUT:
+#   matrix  compact JSON {"include":[{"name","descriptor","context"},...]}
+#   count   number of selected kits
+set -euo pipefail
+export LC_ALL=C
+
+KITS_DIR=${1:?usage: select-kits <kits-dir> <workflow-path>}
+WORKFLOW=${2:?usage: select-kits <kits-dir> <workflow-path>}
+KITS_DIR=${KITS_DIR%/}
+: "${EVENT:?EVENT must be set}"
+: "${GITHUB_OUTPUT:?GITHUB_OUTPUT must be set}"
+
+all_kits() { find "$KITS_DIR" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort; }
+
+build_all=false
+case "$EVENT" in
+  workflow_dispatch) build_all=true ;;
+  pull_request) range=("$PR_BASE" "$HEAD_SHA") ;;
+  push)
+    if git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+      range=("$PUSH_BEFORE" "$HEAD_SHA")
+    else
+      # Force push or new branch: no usable base, rebuild all.
+      build_all=true
+    fi ;;
+  *) build_all=true ;;
+esac
+
+if [ "$build_all" = true ]; then
+  changed=$(all_kits)
+else
+  files=$(git diff --name-only "${range[@]}")
+  if printf '%s\n' "$files" | grep -qxF "$WORKFLOW"; then
+    # The shared pipeline changed: rebuild every kit.
+    changed=$(all_kits)
+  else
+    # Map <kits-dir>/<name>/... paths to kit names. Prefix stripping (not a
+    # sed regex) keeps arbitrary kit-directory names safe; a loose file
+    # directly under $KITS_DIR has no second "/" and is skipped.
+    prefix="$KITS_DIR/"
+    changed=$(
+      {
+        while IFS= read -r f; do
+          case $f in
+            "$prefix"*)
+              rest=${f#"$prefix"}
+              name=${rest%%/*}
+              # An if (not &&) so a non-kit path does not leave a failing
+              # exit status on the loop, which pipefail would propagate.
+              if [ "$name" != "$rest" ]; then printf '%s\n' "$name"; fi
+              ;;
+          esac
+        done <<< "$files"
+      } | sort -u
+    )
+  fi
+fi
+
+# Only kits that still exist: a PR deleting a kit must not build it.
+changed=$(comm -12 <(printf '%s\n' "$changed") <(all_kits))
+
+matrix=$(printf '%s\n' "$changed" | jq -R -s -c --arg dir "$KITS_DIR" \
+  '{include: (split("\n")[:-1] | map(select(. != "")) | map({name: ., descriptor: $dir + "/" + . + "/" + . + ".yaml", context: $dir + "/" + .}))}')
+{
+  echo "matrix=$matrix"
+  echo "count=$(printf '%s' "$matrix" | jq '.include | length')"
+} >> "$GITHUB_OUTPUT"

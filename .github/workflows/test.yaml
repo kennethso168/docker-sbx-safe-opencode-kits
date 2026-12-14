@@ -1,0 +1,44 @@
+name: test
+
+# Static checks and unit tests for the CI helper scripts in
+# .github/scripts/. Kept separate from publish-kit.yaml so script changes
+# are validated without building/publishing any kit.
+
+on:
+  pull_request:
+    paths:
+      - ".github/scripts/**"
+      - "tests/**"
+      - ".github/workflows/test.yaml"
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/scripts/**"
+      - "tests/**"
+      - ".github/workflows/test.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install shellcheck
+        run: sudo apt-get update && sudo apt-get install -y shellcheck
+      - name: Check helper scripts
+        run: shellcheck .github/scripts/*
+
+  bats:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install bats
+        run: sudo apt-get update && sudo apt-get install -y bats
+      # jq and git are preinstalled on the runner image. The suites only use
+      # bats features available from bats 1.5, so the apt version passes.
+      - name: Run script tests
+        run: bats -r tests/

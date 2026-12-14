@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+# Resolve version, image and tags for one kit build; append outputs
+# (publish, tags, primary, revision, version) to $GITHUB_OUTPUT.
+#
+# Usage: resolve-meta <kits-dir> <descriptor>   (run from the repo root)
+#
+# Environment inputs set by the workflow step / GitHub:
+#   EVENT                  github.event_name
+#   REF                    github.ref
+#   NAME                   matrix kit name
+#   REGISTRY               registry host (default ghcr.io)
+#   GITHUB_REPOSITORY_OWNER
+#   GITHUB_TOKEN           only needed by the default list_tags
+#   GITHUB_OUTPUT          (GitHub-provided) file to append outputs to
+#
+# Test seam:
+#   LIST_TAGS  executable; when set, published tags come from
+#              `"$LIST_TAGS" <repo_path>` (one tag per line; non-zero exit
+#              means the package is unknown / has nothing published).
+#
+# Outputs appended to $GITHUB_OUTPUT:
+#   publish   true when the image is pushed to the registry
+#   tags      comma-separated image refs
+#   primary   the ref later steps validate
+#   revision  the assigned opencode revision (empty unless opencode+publish)
+#   version   the finally-published version
+set -euo pipefail
+
+KITS_DIR=${1:?usage: resolve-meta <kits-dir> <descriptor>}
+DESCRIPTOR=${2:?usage: resolve-meta <kits-dir> <descriptor>}
+KITS_DIR=${KITS_DIR%/}
+: "${EVENT:?EVENT must be set}" "${REF:?REF must be set}" "${NAME:?NAME must be set}" \
+  "${GITHUB_REPOSITORY_OWNER:?GITHUB_REPOSITORY_OWNER must be set}" \
+  "${GITHUB_OUTPUT:?GITHUB_OUTPUT must be set}"
+REGISTRY=${REGISTRY:-ghcr.io}
+
+repo_path="${GITHUB_REPOSITORY_OWNER,,}/${NAME}"   # ghcr requires lowercase
+image="${REGISTRY}/${repo_path}"
+
+# First line-leading version:, surrounding whitespace and matching double
+# quotes stripped (quotes optional).
+version=$(sed -n '/^version:/{s/^version:[[:space:]]*//; s/[[:space:]]*$//; s/^"\(.*\)"$/\1/; p; q}' "$DESCRIPTOR")
+if [ -z "$version" ]; then
+  echo "::error file=${DESCRIPTOR}::missing version: field; every kit publishes a versioned image"
+  exit 1
+fi
+
+# Version of the first provides entry, if any; must agree with version:.
+provides_ver=$(sed -n '/^provides:/,/^[[:alpha:]]/p' "$DESCRIPTOR" \
+  | grep -oE '@[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?' | head -n1 | cut -d@ -f2 || true)
+
+publish=false
+if [ "$EVENT" != "pull_request" ] && [ "$REF" = "refs/heads/main" ]; then
+  publish=true
+fi
+
+# Tags already published for this image. The anonymous pull token covers
+# public images; the CI token also covers private ones. A failed read (a
+# package with no publish yet 404s) is treated as an empty list.
+list_tags() {
+  if [ -n "${LIST_TAGS:-}" ]; then
+    "$LIST_TAGS" "$repo_path"
+    return
+  fi
+  local token
+  token=$(curl -fsS -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+    "https://ghcr.io/token?scope=repository:${repo_path}:pull" | jq -r '.token // empty' 2>/dev/null) \
+    || token=$(curl -fsS "https://ghcr.io/token?scope=repository:${repo_path}:pull" | jq -r '.token // empty')
+  curl -fsS -H "Authorization: Bearer ${token}" \
+    "https://ghcr.io/v2/${repo_path}/tags/list" | jq -r '.tags // [] | .[]'
+}
+
+tag_list=""
+if [ "$publish" = true ]; then
+  if ! tag_list=$(list_tags); then
+    tag_list="" # unknown/empty package: nothing published yet
+  fi
+fi
+
+revision=""
+if [ "$NAME" = opencode ]; then
+  # The kit version follows the bundled OpenCode version.
+  pkg="$KITS_DIR/opencode/package.json"
+  if [ ! -f "$pkg" ]; then
+    echo "::error file=${DESCRIPTOR}::${pkg} not found; the OpenCode kit version follows it"
+    exit 1
+  fi
+  base=$(jq -r '.dependencies["@opencode/cli"] // empty' "$pkg")
+  if [ -z "$base" ]; then
+    echo "::error file=${pkg}::missing dependencies[\"@opencode/cli\"]"
+    exit 1
+  fi
+  if [ "${version%%-*}" != "$base" ]; then
+    echo "::error file=${DESCRIPTOR}::version '${version}' must lead with the OpenCode version '${base}' from package.json"
+    exit 1
+  fi
+  if [ -n "$provides_ver" ] && [ "${provides_ver%%-*}" != "$base" ]; then
+    echo "::error file=${DESCRIPTOR}::provides version '${provides_ver}' does not match package.json '${base}'"
+    exit 1
+  fi
+  if [ "$publish" = true ]; then
+    # Next free revision for this OpenCode version.
+    max=-1
+    while IFS= read -r tag; do
+      rev_n=${tag#"$base"-r}
+      if [ "$rev_n" != "$tag" ] && [[ "$rev_n" =~ ^[0-9]+$ ]] && (( 10#$rev_n > max )); then
+        max=$((10#$rev_n))
+      fi
+    done <<< "$tag_list"
+    revision="r$((max + 1))"
+    # The descriptor's version: is the template "<base>-${{ kit.args.revision }}";
+    # the published tag must carry the assigned revision, never the raw
+    # template (not a valid Docker reference). The KIT_REVISION build arg
+    # makes the kit frontend stamp the same string into the published
+    # descriptor.
+    version="${base}-${revision}"
+  fi
+else
+  # Every other kit publishes the plain semver stated in its descriptor;
+  # a change to such a kit must bump it.
+  if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "::error file=${DESCRIPTOR}::version '${version}' is not a plain semver (MAJOR.MINOR.PATCH)"
+    exit 1
+  fi
+  if [ -n "$provides_ver" ] && [ "$provides_ver" != "$version" ]; then
+    echo "::error file=${DESCRIPTOR}::version field '${version}' and provides '${provides_ver}' must match"
+    exit 1
+  fi
+  if [ "$publish" = true ] && printf '%s\n' "$tag_list" | grep -qx "$version"; then
+    echo "::error file=${DESCRIPTOR}::image ${image}:${version} is already published; bump the version in this change"
+    exit 1
+  fi
+fi
+
+if [ "$publish" = true ]; then
+  # The version tag is the immutable identity; :latest always moves to the
+  # newest publish.
+  tags="${image}:${version},${image}:latest"
+  primary="${image}:${version}"
+else
+  tags="${image}:ci-build"
+  primary="${image}:ci-build"
+fi
+
+{
+  echo "publish=$publish"
+  echo "tags=$tags"
+  echo "primary=$primary"
+  echo "revision=$revision"
+  echo "version=$version"
+} >> "$GITHUB_OUTPUT"
