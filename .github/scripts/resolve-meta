@@ -8,7 +8,7 @@
 #   EVENT                  github.event_name
 #   REF                    github.ref
 #   NAME                   matrix kit name
-#   REGISTRY               registry host (default ghcr.io)
+#   REGISTRY               registry host (required)
 #   GITHUB_REPOSITORY_OWNER
 #   GITHUB_TOKEN           only needed by the default list_tags
 #   GITHUB_OUTPUT          (GitHub-provided) file to append outputs to
@@ -30,9 +30,9 @@ KITS_DIR=${1:?usage: resolve-meta <kits-dir> <descriptor>}
 DESCRIPTOR=${2:?usage: resolve-meta <kits-dir> <descriptor>}
 KITS_DIR=${KITS_DIR%/}
 : "${EVENT:?EVENT must be set}" "${REF:?REF must be set}" "${NAME:?NAME must be set}" \
+  "${REGISTRY:?REGISTRY must be set}" \
   "${GITHUB_REPOSITORY_OWNER:?GITHUB_REPOSITORY_OWNER must be set}" \
   "${GITHUB_OUTPUT:?GITHUB_OUTPUT must be set}"
-REGISTRY=${REGISTRY:-ghcr.io}
 
 repo_path="${GITHUB_REPOSITORY_OWNER,,}/${NAME}"   # ghcr requires lowercase
 image="${REGISTRY}/${repo_path}"
@@ -54,9 +54,12 @@ if [ "$EVENT" != "pull_request" ] && [ "$REF" = "refs/heads/main" ]; then
   publish=true
 fi
 
-# Tags already published for this image. The anonymous pull token covers
-# public images; the CI token also covers private ones. A failed read (a
-# package with no publish yet 404s) is treated as an empty list.
+# Tags already published for this image. A non-opencode kit always reads
+# them, so the "must bump the version" check fails in the pull request and
+# not only at publish time; the OpenCode kit reads them only when publishing
+# (the revision scan). The anonymous pull token covers public images; the CI
+# token also covers private ones. A failed read (a package with no publish
+# yet 404s, or a registry that cannot be reached) is treated as an empty list.
 list_tags() {
   if [ -n "${LIST_TAGS:-}" ]; then
     "$LIST_TAGS" "$repo_path"
@@ -71,7 +74,11 @@ list_tags() {
 }
 
 tag_list=""
-if [ "$publish" = true ]; then
+needs_tags=true
+if [ "$NAME" = opencode ] && [ "$publish" != true ]; then
+  needs_tags=false # the OpenCode revision only matters at publish
+fi
+if [ "$needs_tags" = true ]; then
   if ! tag_list=$(list_tags); then
     tag_list="" # unknown/empty package: nothing published yet
   fi
@@ -126,7 +133,9 @@ else
     echo "::error file=${DESCRIPTOR}::version field '${version}' and provides '${provides_ver}' must match"
     exit 1
   fi
-  if [ "$publish" = true ] && printf '%s\n' "$tag_list" | grep -qx "$version"; then
+  # Enforced in every run that can see the registry (including pull
+  # requests): reusing an already-published version is always an error.
+  if printf '%s\n' "$tag_list" | grep -qx "$version"; then
     echo "::error file=${DESCRIPTOR}::image ${image}:${version} is already published; bump the version in this change"
     exit 1
   fi

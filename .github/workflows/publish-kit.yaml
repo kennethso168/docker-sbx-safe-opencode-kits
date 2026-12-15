@@ -15,7 +15,8 @@ name: publish-kit
 #     descriptor through the kit's KIT_REVISION build arg.
 #   - every other kit publishes the plain semver stated in its
 #     descriptor's version field; a PR that changes such a kit must bump
-#     it, and publishing over an existing version tag fails.
+#     it: the pull request itself fails when that version is already
+#     published, rather than only the publish after the merge.
 #
 #   pull request                nothing pushed: changed kits built to a local OCI layout, checked with kit-tck
 #   push to main / manual run   changed kits published as :<version> and :latest
