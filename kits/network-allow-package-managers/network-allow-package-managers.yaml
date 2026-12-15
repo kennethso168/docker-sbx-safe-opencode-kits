@@ -12,9 +12,9 @@ description: >-
   default-package-managers rule of the sbx balanced policy,
   carried verbatim.
 kind: mixin
-version: "1.0.0"
+version: "1.0.1"
 provides:
-  - network-allow-package-managers@1.0.0
+  - network-allow-package-managers@1.0.1
 
 capabilities:
   # Runtime-only by design: these are endpoints the agent reaches in steady

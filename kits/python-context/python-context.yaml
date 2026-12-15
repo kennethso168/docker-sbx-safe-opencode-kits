@@ -15,7 +15,7 @@ description: >-
   `uv --version` on startup as a health check.
 sourceUrl: https://github.com/astral-sh/uv
 licenses: [Apache-2.0, MIT]
-version: "1.0.0"
+version: "1.0.1"
 
 capabilities:
   # Phase-scoped egress. Package-INSTALL domains are granted to the install

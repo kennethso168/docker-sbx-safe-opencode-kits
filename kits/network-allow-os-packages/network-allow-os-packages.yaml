@@ -10,9 +10,9 @@ description: >-
   packagecloud. The domains of the default-os-packages rule of
   the sbx balanced policy, carried verbatim.
 kind: mixin
-version: "1.0.0"
+version: "1.0.1"
 provides:
-  - network-allow-os-packages@1.0.0
+  - network-allow-os-packages@1.0.1
 
 capabilities:
   # Runtime-only by design: these are endpoints the agent reaches in steady
