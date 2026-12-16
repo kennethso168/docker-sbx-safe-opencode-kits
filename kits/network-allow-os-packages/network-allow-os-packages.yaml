@@ -5,20 +5,24 @@ schemaVersion: "3"
 displayName: Network allow — OS packages
 description: >-
   Egress allow-list for Linux distribution package mirrors:
-  Ubuntu (archive/security/ports, HTTP and HTTPS), Debian, Arch
+  Ubuntu and Debian (archive/security, HTTP and HTTPS), Arch
   Linux, Alpine, CentOS, Fedora, the LLVM apt repository, and
-  packagecloud. The domains of the default-os-packages rule of
-  the sbx balanced policy, carried verbatim.
+  packagecloud. Based on the default-os-packages rule of the
+  sbx balanced policy, with Debian HTTP (port 80) added so the
+  default http:// apt sources of Debian images work.
 kind: mixin
-version: "1.0.1"
+version: "1.1.0"
 provides:
-  - network-allow-os-packages@1.0.1
+  - network-allow-os-packages@1.1.0
 
 capabilities:
   # Runtime-only by design: these are endpoints the agent reaches in steady
-  # state. The entries are the default-os-packages resources from the balanced policy,
-  # unchanged — exact hosts and wildcards alike; entries containing "*" are
-  # quoted so YAML reads them as strings. Kit allow lists union per phase
+  # state. The entries are the default-os-packages resources from the balanced
+  # policy, plus Debian port 80 wildcards: the default apt sources in Debian
+  # images use http (http://deb.debian.org/debian), so 443 alone is not
+  # enough; this matches the Ubuntu 443/80 pairs. Exact hosts and wildcards
+  # are carried verbatim otherwise; entries containing "*" are quoted so YAML
+  # reads them as strings. Kit allow lists union per phase
   # and deny wins over every allow, so this composes with default-deny kits.
   - type: com.docker.sandbox/network-policy@1
     config:
@@ -32,9 +36,11 @@ capabilities:
           - ports.ubuntu.com:443
           - ports.ubuntu.com:80
           - ubuntu.com:443
-          # Debian
+          # Debian (443 and 80 pairs: default apt sources use http)
           - debian.org:443
+          - debian.org:80
           - "**.debian.org:443"
+          - "**.debian.org:80"
           # Arch Linux
           - archlinux.org:443
           # Alpine (apk)
