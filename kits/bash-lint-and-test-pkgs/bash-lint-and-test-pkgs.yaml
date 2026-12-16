@@ -19,9 +19,8 @@ version: "1.0.0"
 provides:
   - bash-lint-and-test-pkgs@1.0.0
   # The tool provides mirror the pinned FROM tags of the companion
-  # dockerfile: a bump edits the tag and the provide together, and the
-  # dockerfile's version checks fail the build when a moved tag stops
-  # matching the claim.
+  # dockerfile: a bump (manual or via Renovate) edits the tag and the
+  # provide together in one change.
   - shellcheck@0.12.0
   - bats@1.14.0
 
