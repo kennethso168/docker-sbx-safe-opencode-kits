@@ -5,82 +5,32 @@ schemaVersion: "3"
 displayName: Bash lint and test packages
 author: "Kenneth So"
 description: >-
-  Installs shellcheck and bats with apt-get during the sandbox create
-  (install) phase, opens the Debian and Ubuntu package mirrors for that
-  phase only, and grants the running agent no egress of its own. Layers
-  onto any Debian-based workload as a mixin.
+  shellcheck and bats baked into the kit image as a distro-agnostic
+  overlay: shellcheck's statically linked binary from koalaman/shellcheck
+  and the bats tree from the official bats/bats image, plus the
+  bats-support, bats-assert, bats-file and bats-detik helper libraries at
+  the bats runner's default library path. The kit declares no network
+  policy at all — the downloads happen at kit build time, so the sandbox
+  gains no egress — and needs nothing from the base but bash, the
+  platform floor. Layers onto any workload as a mixin.
 kind: mixin
+licenses: [GPL-3.0-only, MIT]
 version: "1.0.0"
 provides:
   - bash-lint-and-test-pkgs@1.0.0
+  # The tool provides mirror the pinned FROM tags of the companion
+  # dockerfile: a bump edits the tag and the provide together, and the
+  # dockerfile's version checks fail the build when a moved tag stops
+  # matching the claim.
+  - shellcheck@0.12.0
+  - bats@1.14.0
 
-# The install hook's only mechanism is apt-get, so this kit does nothing
-# on a base that lacks it: the requirement is what must already be present
-# on every base for the kit to work at all, which is exactly the bar for
-# `requires`. deb/apt is derived from a Debian-based workload's dpkg
-# database, so this composes with any Debian/Ubuntu base and refuses the
-# others (Alpine, distroless) up front instead of failing at create.
-requires:
-  - deb/apt
-
-capabilities:
-  # Package-mirror egress is granted to the INSTALL phase ONLY: the
-  # network policy is open while the composition's install hooks run and
-  # closed before the workload's entrypoint starts, so the running agent
-  # can never install packages of its own. The hosts mirror the Ubuntu
-  # and Debian entries of the network-allow-os-packages kit — Ubuntu's
-  # default sources are plain http (archive/security.ubuntu.com), and
-  # Debian's default source is http://deb.debian.org/debian, so both
-  # ports are needed; the "**" wildcard covers the mirror subdomains
-  # (deb.debian.org et al.) and is quoted so YAML reads it as a string.
-  # Kit allow lists union per phase and deny wins over every allow, so
-  # this composes with default-deny kits. No `runtime` block at all: an
-  # absent phase grants nothing.
-  - type: com.docker.sandbox/network-policy@1
-    config:
-      install:
-        allow:
-          # Ubuntu apt mirrors (443 and 80 pairs)
-          - archive.ubuntu.com:443
-          - archive.ubuntu.com:80
-          - security.ubuntu.com:443
-          - security.ubuntu.com:80
-          - ports.ubuntu.com:443
-          - ports.ubuntu.com:80
-          - ubuntu.com:443
-          # Debian apt mirrors (443 and 80 pairs: default sources use http)
-          - debian.org:443
-          - debian.org:80
-          - "**.debian.org:443"
-          - "**.debian.org:80"
-
-  - type: com.docker.sandbox/lifecycle@1
-    config:
-      # Runs once per sandbox at create, as root, while the install phase
-      # of the network policy above is open. shellcheck and bats come from
-      # the distro repositories, so no third-party keys or sources are
-      # added. The lists directory is trimmed afterwards because nothing
-      # else in this composition may reach the mirrors once the phase
-      # closes. The hook environment is deny-by-default, so the proxy and
-      # CA variables apt needs to resolve and trust the mirrors through
-      # the sandbox proxy are declared explicitly (HOME/PATH ride in on
-      # the platform baseline).
-      install:
-        - command: |
-            set -eu
-            export DEBIAN_FRONTEND=noninteractive
-            apt-get update
-            apt-get install -y --no-install-recommends shellcheck bats
-            rm -rf /var/lib/apt/lists/*
-          user: "0"
-          env:
-            - HTTP_PROXY
-            - HTTPS_PROXY
-            - NO_PROXY
-            - http_proxy
-            - https_proxy
-            - no_proxy
-            - SSL_CERT_FILE
-            - SSL_CERT_DIR
-            - CURL_CA_BUNDLE
-          description: Install shellcheck and bats from the distro repositories
+# No requires: the overlay ships both tools itself and depends on nothing
+# the composed base must provide beyond the platform floor (bash >= 3.2,
+# which §12 guarantees), so an entry here could only refuse bases that
+# satisfy the kit perfectly well.
+#
+# No capabilities: the content is the kit. Nothing reaches any host at
+# sandbox time — the source images are pulled by `docker buildx build`,
+# not by the sandbox — so there is no install-phase or runtime allow to
+# grant, and an absent phase grants nothing by design.
