@@ -1,4 +1,8 @@
-# syntax=docker/sandbox-kit:3
+# syntax=docker/dockerfile:1
+#
+# The companion content recipe for bash-lint-and-test-pkgs.yaml. Ordinary
+# Dockerfile on purpose: the kit frontend is dispatched by the descriptor,
+# and it refuses a recipe that names it in its own syntax directive.
 #
 # shellcheck and bats as a self-contained overlay. Both tools come from
 # their official images, pinned by tag; the pins are the version authority
