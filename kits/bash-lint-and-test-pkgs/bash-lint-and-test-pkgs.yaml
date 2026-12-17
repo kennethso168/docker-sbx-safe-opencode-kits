@@ -5,8 +5,8 @@ schemaVersion: "3"
 displayName: Bash lint and test packages
 author: "Kenneth So"
 description: >-
-  Adds shellcheck and bats to any image as a distro-agnostic overlay:
-  shellcheck's static binary from koalaman/shellcheck and the bats tree
+  Adds shellcheck and bats to any docker sandbox workload kit image as
+  a distro-agnostic overlay: shellcheck's static binary from koalaman/shellcheck and the bats tree
   from the official bats/bats image, plus the bats helper libraries.
   Needs only bash from the base.
 kind: mixin
