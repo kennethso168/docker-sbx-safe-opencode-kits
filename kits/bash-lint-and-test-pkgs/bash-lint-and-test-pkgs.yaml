@@ -8,23 +8,74 @@ description: >-
   Adds shellcheck and bats to any docker sandbox workload kit image as
   a distro-agnostic overlay: shellcheck's static binary from koalaman/shellcheck and the bats tree
   from the official bats/bats image, plus the bats helper libraries.
-  Needs only bash from the base.
+  Needs only bash from the base. Compose this kit or
+  bash-lint-and-test-pkgs-ubuntu-latest, never both.
 kind: mixin
 licenses: [GPL-3.0-only, MIT]
-version: "1.0.1"
+version: "1.1.0"
+args:
+  context_delivery:
+    default: progressive
+    enum: [progressive, inline]
+    description: How the agent reads this Kit's guidance
+
 provides:
-  - bash-lint-and-test-pkgs@1.0.1
+  - bash-lint-and-test-pkgs@1.1.0
   # These tool provides match the pinned FROM tags in the companion
   # Dockerfile. When you bump a tag, manually or with Renovate, update
   # the tag and its provide in the same change.
   - shellcheck@0.12.0
   - bats@1.14.0
 
+# One kit of the pair per sandbox: the two kits install the same two
+# commands to the same paths, so only one overlay can own them. The name
+# below is the other kit's own provide — the kit pinned to the GitHub
+# Actions ubuntu-latest runner image's versions. `conflicts` MUST stay
+# literal (SPEC-v3 §5): it is what the resolver judges, so no arg
+# reference.
+conflicts:
+  - bash-lint-and-test-pkgs-ubuntu-latest
+
 # No requires: the overlay ships both tools. The base needs nothing
 # beyond the platform floor (bash >= 3.2, which §12 guarantees). An
 # entry here would only reject bases that work with this kit.
 #
-# No capabilities: this kit needs no install-phase or runtime network
-# allows. `docker buildx build` pulls the source images at kit build
-# time and bakes them into the kit, so this kit itself needs no
+# No capabilities beyond agent-context: this kit needs no install-phase or
+# runtime network allows. `docker buildx build` pulls the source images at
+# kit build time and bakes them into the kit, so this kit itself needs no
 # network access at install or runtime phase.
+
+capabilities:
+  - type: com.docker.sandbox/agent-context@2
+    config:
+      delivery: ${{ kit.args.context_delivery }}
+      content: |
+        # Bash lint and test
+
+        This sandbox has `shellcheck` 0.12.0 and `bats` 1.14.0 in PATH —
+        the current pinned pair, which is newer than the versions the
+        GitHub Actions `ubuntu-latest` runner image reports.
+
+        ## Lint shell scripts
+
+        1. Run `shellcheck` on every shell script you add or change.
+        2. Fix the reported errors and warnings before you propose the change.
+        3. Do not install shellcheck with `apt` or another package manager.
+           That may give a different version than the one in PATH.
+        4. Check lint results against your CI when CI runs an older
+           shellcheck: newer checks can flag things CI does not.
+
+        ## Test shell scripts
+
+        1. Write tests with `bats` and run them with `bats -r test/`.
+        2. Load the bundled helpers in `setup()` with
+           `bats_load_library bats-support` and
+           `bats_load_library bats-assert`. `bats-file` is also present.
+        3. Do not use `bats --parallel`. It needs GNU parallel, which this
+           kit does not ship. Run suites sequentially.
+
+        ## When you need the CI versions exactly
+
+        Compose `bash-lint-and-test-pkgs-ubuntu-latest` instead of this kit.
+        Do not install a second copy of either tool in the sandbox: the two
+        kits write the same paths and refuse to compose.
